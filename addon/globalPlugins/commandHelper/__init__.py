@@ -29,7 +29,8 @@ www.portaudio.com/license.html
 from .actualizadorRecursos import ActualizadorRecursos
 from tones import beep
 from functools import wraps
-from keyboardHandler import KeyboardInputGesture
+from ctypes import c_void_p, windll
+from keyboardHandler import KeyboardInputGesture, getInputHkl
 from logHandler import log
 from . import parser
 import addonHandler
@@ -65,6 +66,7 @@ import tones
 import vision
 import wx
 import winInputHook
+import winUser
 
 try:
 	from . import speech_recognition
@@ -281,6 +283,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			self.bindGesture(
 			KeyboardInputGesture(modifiers={}, vkCode=0, scanCode=sc, isExtended=False).identifiers[-1],
 			"skipToCategory")
+		# NVDA identifies the unshifted French é key as kb:2, even though
+		# the scan code binding above may use the localized key name.
+		self.categoryInitials = {}
+		layout = c_void_p(getInputHkl())
+		for digit in "0123456789":
+			char = windll.user32.MapVirtualKeyExW(ord(digit), winUser.MAPVK_VK_TO_CHAR, layout)
+			if 0 < char <= 0xFFFF and chr(char).isalpha():
+				self.categoryInitials[digit] = chr(char).lower()
+				self.bindGesture("kb:" + digit, "skipToCategory")
 		self.bindGesture("kb:"+config.conf["commandHelper"]["reportGestureKey"], "AnnounceGestures")
 		self.bindGesture("kb:space", "speechRecognition")
 		self.toggling = True
@@ -368,27 +379,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			self.script_speechHelp(None)
 			return
 		self.cancelSpeech = False
-		categories = (self.categories[self.catIndex+1:] if self.catIndex+1 < len(self.categories) else []) + (self.categories[:self.catIndex])
-		try:
-			self.catIndex = self.categories.index(filter(lambda i: i[0].lower() == gesture.mainKeyName, categories).__next__())-1
-		# Compatibility with Python 2
-		except AttributeError:
-			try:
-				self.catIndex = self.categories.index(filter(lambda i: i[0].lower() == gesture.mainKeyName, categories)[0])-1
+		initial = self.categoryInitials.get(gesture.mainKeyName, gesture.mainKeyName)
+		for offset in range(1, len(self.categories)):
+			index = (self.catIndex + offset) % len(self.categories)
+			if self.categories[index][0].lower() == initial:
+				self.catIndex = index - 1
 				self.script_nextCategory(None)
-			except IndexError:
-				if self.categories[self.catIndex][0].lower() == gesture.mainKeyName:
-					menuMessage(self.categories[self.catIndex])
-				else:
-					tones.beep(200, 30)
-		# End of compatibility with Python 2
-		except StopIteration:
-			if self.categories[self.catIndex][0].lower() == gesture.mainKeyName:
-				menuMessage(self.categories[self.catIndex])
-			else:
-				tones.beep(200, 30)
+				return
+		if self.categories[self.catIndex][0].lower() == initial:
+			menuMessage(self.categories[self.catIndex])
 		else:
-			self.script_nextCategory(None)
+			tones.beep(200, 30)
 
 	@scriptHandler.script(**speechOnDemand)
 	def script_nextCommand(self, gesture):
